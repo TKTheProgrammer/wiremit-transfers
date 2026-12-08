@@ -1,5 +1,8 @@
 from datetime import datetime
 from decimal import Decimal
+from datetime import datetime
+from decimal import Decimal
+from typing import Literal
 
 import psycopg
 from fastapi import FastAPI, HTTPException
@@ -86,6 +89,7 @@ def create_transfer(body: TransferRequest):
             (body.customerId, body.recipientId, body.amount, fee, total),
         ).fetchone()
 
+
 @app.get("/transfers/{transfer_id}", response_model=TransferResponse)
 def get_transfer(transfer_id: int):
     with get_connection() as conn:
@@ -118,3 +122,24 @@ def cancel_transfer(transfer_id: int):
         status_code=409,
         detail=f"Only PENDING transfers can be cancelled. This one is {transfer['status']}",
     )
+
+
+@app.get("/customers/{customer_id}/transfers", response_model=list[TransferResponse])
+def list_customer_transfers(
+    customer_id: int,
+    status: Literal["PENDING", "PAID", "FAILED", "CANCELLED"] | None = None,
+):
+    query = f"SELECT {TRANSFER_COLUMNS} FROM transfers WHERE customer_id = %s"
+    params = [customer_id]
+    if status is not None:
+        query += " AND status = %s"
+        params.append(status)
+    query += " ORDER BY created_at DESC, id DESC"
+
+    with get_connection() as conn:
+        customer = conn.execute(
+            "SELECT id FROM customers WHERE id = %s", (customer_id,)
+        ).fetchone()
+        if customer is None:
+            raise HTTPException(status_code=404, detail="Customer not found")
+        return conn.execute(query, params).fetchall()
