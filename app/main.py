@@ -43,13 +43,16 @@ def invalid_input(request, exc):
     return JSONResponse(status_code=400, content={"detail": f"{field}: {error['msg']}"})
 
 
+@app.exception_handler(psycopg.OperationalError)
+def database_unavailable(request, exc):
+    """Return 503 from any endpoint when the database can't be reached."""
+    return JSONResponse(status_code=503, content={"detail": "Database unavailable"})
+
+
 @app.get("/health")
 def health():
-    try:
-        with get_connection() as conn:
-            conn.execute("SELECT 1")
-    except psycopg.OperationalError:
-        raise HTTPException(status_code=503, detail="Database unavailable")
+    with get_connection() as conn:
+        conn.execute("SELECT 1")
     return {"status": "ok"}
 
 
@@ -82,3 +85,36 @@ def create_transfer(body: TransferRequest):
             """,
             (body.customerId, body.recipientId, body.amount, fee, total),
         ).fetchone()
+
+@app.get("/transfers/{transfer_id}", response_model=TransferResponse)
+def get_transfer(transfer_id: int):
+    with get_connection() as conn:
+        transfer = conn.execute(
+            f"SELECT {TRANSFER_COLUMNS} FROM transfers WHERE id = %s", (transfer_id,)
+        ).fetchone()
+    if transfer is None:
+        raise HTTPException(status_code=404, detail="Transfer not found")
+    return transfer
+
+
+@app.patch("/transfers/{transfer_id}/cancel", response_model=TransferResponse)
+def cancel_transfer(transfer_id: int):
+    with get_connection() as conn:
+        # One statement checks and changes the status, so two requests can't clash.
+        cancelled = conn.execute(
+            f"""
+            UPDATE transfers SET status = 'CANCELLED'
+            WHERE id = %s AND status = 'PENDING'
+            RETURNING {TRANSFER_COLUMNS}
+            """,
+            (transfer_id,),
+        ).fetchone()
+    if cancelled is not None:
+        return cancelled
+
+    # Nothing changed: the transfer is either missing (404) or not PENDING (409).
+    transfer = get_transfer(transfer_id)
+    raise HTTPException(
+        status_code=409,
+        detail=f"Only PENDING transfers can be cancelled. This one is {transfer['status']}",
+    )
